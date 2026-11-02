@@ -5,7 +5,6 @@ use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
 use syn::spanned::Spanned;
 
-#[allow(clippy::too_many_lines)]
 pub(crate) fn expand_query(
     declaration: OperationDeclaration,
     item: syn::ItemStruct,
@@ -28,6 +27,93 @@ pub(crate) fn expand_query(
             ));
         }
     };
+    check_query_capability(&declaration, &item)?;
+    let public = declaration
+        .policy
+        .iter()
+        .flatten()
+        .any(|p| matches!(p, PolicyAtom::Public));
+    check_query_shape(&declaration, &item, public)?;
+    let query_trait = if declaration.via.is_some() {
+        quote!(::noxide::FollowQuery)
+    } else if declaration.kind == "list" {
+        quote!(::noxide::ListQuery)
+    } else {
+        quote!(::noxide::ReadQuery)
+    };
+    let list = list_settings(&declaration);
+    let name = &item.ident;
+    let resource = &declaration.resource;
+    if declaration.bind.is_some() {
+        return Err(syn::Error::new(item.span(), "bind requires create"));
+    }
+    let scope = scope_tokens(&declaration, resource);
+    let via = via_tokens(&declaration);
+    let policy = policy_tokens(&declaration.policy, &declaration.resource);
+    let policy_resources = resource_tokens(&declaration.policy);
+    let vis = &item.vis;
+    let filters = filter_tokens(&declaration, resource)?;
+    let disclosures: Vec<_> = declaration
+        .disclose
+        .iter()
+        .map(|field| {
+            let hash = stable_id(&field.to_string());
+            quote!(<#resource as ::noxide::FieldSpec<#hash>>::KEY.into())
+        })
+        .collect();
+    let search = search_tokens(&declaration, resource);
+    let range = range_tokens(&declaration, resource)?;
+    let query_disclosures = query_disclosure_tokens(&declaration, &item, public, resource)?;
+    let query = if declaration.search.is_some()
+        || declaration.range.is_some()
+        || !query_disclosures.is_empty()
+    {
+        quote!(Some({let mut disclose=vec![#(#query_disclosures),*];disclose.sort();::noxide::__private::query::Query{search:#search,range:#range,aggregate:None,disclose}}))
+    } else {
+        quote!(None)
+    };
+    let (projection, output, decode, visibility, fields) =
+        query_projection(&declaration, name, vis, resource, public);
+    let identity = if public {
+        quote!(record.id().get())
+    } else {
+        quote!(::noxide::ResourceType::record_id(&**record))
+    };
+    let source = if let Some((source, _)) = &declaration.via {
+        quote!(type Source = #source;)
+    } else {
+        Tokens::new()
+    };
+    Ok(quote! {
+        #item
+        #projection
+        impl #query_trait for #name { #source }
+        impl ::noxide::QueryType for #name {
+            const PUBLIC: bool = #public;
+            fn policy_resources() -> Vec<::noxide::__private::Resource> { #policy_resources }
+            type Resource = #resource;
+            type Output = #output;
+            fn record_id(record: &Self::Output) -> u64 { #identity }
+            fn from_record(record: ::noxide::__private::Record) -> Self::Output { #decode }
+            fn operation() -> ::noxide::__private::Operation {
+                ::noxide::__private::Operation {
+                    maintenance: false,
+                    query: #query, bind: Default::default(), scope: #scope, via: #via,
+                    filter: vec![#(#filters),*], disclose: vec![#(#disclosures),*],
+                list: #list, visibility: #visibility, fields: #fields,
+                    id: ::noxide::stable_id(concat!("query:", module_path!(), "::", stringify!(#name))),
+                    resource: <#resource as ::noxide::ResourceType>::definition().id,
+                    kind: #kind, policy: #policy,
+                }
+            }
+        }
+    })
+}
+
+fn check_query_capability(
+    declaration: &OperationDeclaration,
+    item: &syn::ItemStruct,
+) -> syn::Result<()> {
     if declaration
         .policy
         .iter()
@@ -39,11 +125,16 @@ pub(crate) fn expand_query(
             "capability requires update or delete",
         ));
     }
-    let public = declaration
-        .policy
-        .iter()
-        .flatten()
-        .any(|p| matches!(p, PolicyAtom::Public));
+    Ok(())
+}
+
+/// A query accepts only its own clauses. Public queries name what they project and
+/// must disclose every filter field they do not.
+fn check_query_shape(
+    declaration: &OperationDeclaration,
+    item: &syn::ItemStruct,
+    public: bool,
+) -> syn::Result<()> {
     if public && (declaration.visible.is_none() || declaration.fields.is_empty()) {
         return Err(syn::Error::new(
             item.span(),
@@ -78,13 +169,10 @@ pub(crate) fn expand_query(
             "disclose must name exactly unprojected public filter fields",
         ));
     }
-    let query_trait = if declaration.via.is_some() {
-        quote!(::noxide::FollowQuery)
-    } else if declaration.kind == "list" {
-        quote!(::noxide::ListQuery)
-    } else {
-        quote!(::noxide::ReadQuery)
-    };
+    Ok(())
+}
+
+fn list_settings(declaration: &OperationDeclaration) -> Tokens {
     let page_size = declaration.page_size.unwrap_or(3);
     let order = if declaration
         .order
@@ -121,17 +209,15 @@ pub(crate) fn expand_query(
             quote!(Some(::noxide::__private::Preview { see_all: #route }))
         }
     };
-    let list = if declaration.kind == "list" {
+    if declaration.kind == "list" {
         quote!(Some(::noxide::__private::ListSettings { preview: #preview, order: #order, page_size: #page_size }))
     } else {
         quote!(None)
-    };
-    let name = &item.ident;
-    let resource = &declaration.resource;
-    if declaration.bind.is_some() {
-        return Err(syn::Error::new(item.span(), "bind requires create"));
     }
-    let scope = if let Some(field) = &declaration.scope {
+}
+
+fn scope_tokens(declaration: &OperationDeclaration, resource: &syn::Type) -> Tokens {
+    if let Some(field) = &declaration.scope {
         let hash = stable_id(&field.to_string());
         quote!({
             const _: () = {
@@ -147,19 +233,14 @@ pub(crate) fn expand_query(
         quote!(<#resource as ::noxide::ResourceType>::definition().gate.map(|g| g.field))
     } else {
         quote!(None)
-    };
-    let via = if let Some((source, field)) = &declaration.via {
-        let hash = stable_id(&field.to_string());
-        quote!(Some(::noxide::__private::Via { source: <#source as ::noxide::QueryType>::operation().id,
-            field: <<#source as ::noxide::QueryType>::Resource as ::noxide::FieldSpec<#hash>>::KEY.into() }))
-    } else {
-        quote!(None)
-    };
-    let policy = policy_tokens(&declaration.policy, &declaration.resource);
-    let policy_resources = resource_tokens(&declaration.policy);
-    let vis = &item.vis;
-    let output_name = format_ident!("{name}Record");
-    let filters: Vec<_> = declaration.filter.iter().map(|(field, value)| -> syn::Result<Tokens> {
+    }
+}
+
+fn filter_tokens(
+    declaration: &OperationDeclaration,
+    resource: &syn::Type,
+) -> syn::Result<Vec<Tokens>> {
+    declaration.filter.iter().map(|(field, value)| -> syn::Result<Tokens> {
         let hash = stable_id(&field.to_string());
         let operand = if let syn::Expr::Call(call) = value && matches!(call.func.as_ref(), syn::Expr::Path(path) if path.path.is_ident("param")) {
             if call.args.len() != 1 { return Err(syn::Error::new(value.span(), "param requires one name")); }
@@ -173,16 +254,11 @@ pub(crate) fn expand_query(
             const _: () = assert!(<<#resource as ::noxide::FieldSpec<#hash>>::Value as ::noxide::FieldValue>::FILTERABLE, "filter requires boolean or choice");
             ::noxide::__private::Condition { field: <#resource as ::noxide::FieldSpec<#hash>>::KEY.into(), equals: #operand }
         }))
-    }).collect::<syn::Result<_>>()?;
-    let disclosures: Vec<_> = declaration
-        .disclose
-        .iter()
-        .map(|field| {
-            let hash = stable_id(&field.to_string());
-            quote!(<#resource as ::noxide::FieldSpec<#hash>>::KEY.into())
-        })
-        .collect();
-    let search = if let Some((fields, parameter)) = &declaration.search {
+    }).collect::<syn::Result<_>>()
+}
+
+fn search_tokens(declaration: &OperationDeclaration, resource: &syn::Type) -> Tokens {
+    if let Some((fields, parameter)) = &declaration.search {
         let hashes: Vec<_> = fields
             .iter()
             .map(|field| stable_id(&field.to_string()))
@@ -191,8 +267,11 @@ pub(crate) fn expand_query(
         quote!(Some({ const _: () = { #(assert!(<<#resource as ::noxide::FieldSpec<#hashes>>::Value as ::noxide::FieldValue>::SEARCHABLE,"search requires Text fields");)* }; let mut fields=vec![#(<#resource as ::noxide::FieldSpec<#hashes>>::KEY.into()),*];fields.sort();::noxide::__private::query::Search{fields,parameter:#parameter.into()} }))
     } else {
         quote!(None)
-    };
-    let range = if let Some((field, lower, upper)) = &declaration.range {
+    }
+}
+
+fn range_tokens(declaration: &OperationDeclaration, resource: &syn::Type) -> syn::Result<Tokens> {
+    Ok(if let Some((field, lower, upper)) = &declaration.range {
         let hash = stable_id(&field.to_string());
         let bound = |value: &Option<(syn::Expr, bool)>| -> syn::Result<Tokens> {
             let Some((expression, inclusive)) = value else {
@@ -206,7 +285,16 @@ pub(crate) fn expand_query(
         quote!(Some(::noxide::__private::query::Range{field:<#resource as ::noxide::FieldSpec<#hash>>::KEY.into(),lower:#lower,upper:#upper}))
     } else {
         quote!(None)
-    };
+    })
+}
+
+/// Each inference a public query reveals must be disclosed, exactly.
+fn query_disclosure_tokens(
+    declaration: &OperationDeclaration,
+    item: &syn::ItemStruct,
+    public: bool,
+    resource: &syn::Type,
+) -> syn::Result<Vec<Tokens>> {
     let mut query_disclosures = Vec::new();
     for (kind, names, expected) in [
         (
@@ -252,15 +340,19 @@ pub(crate) fn expand_query(
             query_disclosures.push(quote!(::noxide::__private::query::Disclosure::#kind{field:<#resource as ::noxide::FieldSpec<#hash>>::KEY.into()}));
         }
     }
-    let query = if declaration.search.is_some()
-        || declaration.range.is_some()
-        || !query_disclosures.is_empty()
-    {
-        quote!(Some({let mut disclose=vec![#(#query_disclosures),*];disclose.sort();::noxide::__private::query::Query{search:#search,range:#range,aggregate:None,disclose}}))
-    } else {
-        quote!(None)
-    };
-    let (projection, output, decode, visibility, fields) = if public {
+    Ok(query_disclosures)
+}
+
+/// How a record reaches the guest: the whole resource, or only a public projection.
+fn query_projection(
+    declaration: &OperationDeclaration,
+    name: &syn::Ident,
+    vis: &syn::Visibility,
+    resource: &syn::Type,
+    public: bool,
+) -> (Tokens, Tokens, Tokens, Tokens, Tokens) {
+    let output_name = format_ident!("{name}Record");
+    if public {
         let names = &declaration.fields;
         let mut identity = "__noxide_record_id".to_owned();
         while names.iter().any(|name| name == identity.as_str()) {
@@ -302,76 +394,13 @@ pub(crate) fn expand_query(
             quote!(None),
             quote!(None),
         )
-    };
-    let identity = if public {
-        quote!(record.id().get())
-    } else {
-        quote!(::noxide::ResourceType::record_id(&**record))
-    };
-    let source = if let Some((source, _)) = &declaration.via {
-        quote!(type Source = #source;)
-    } else {
-        Tokens::new()
-    };
-    Ok(quote! {
-        #item
-        #projection
-        impl #query_trait for #name { #source }
-        impl ::noxide::QueryType for #name {
-            const PUBLIC: bool = #public;
-            fn policy_resources() -> Vec<::noxide::__private::Resource> { #policy_resources }
-            type Resource = #resource;
-            type Output = #output;
-            fn record_id(record: &Self::Output) -> u64 { #identity }
-            fn from_record(record: ::noxide::__private::Record) -> Self::Output { #decode }
-            fn operation() -> ::noxide::__private::Operation {
-                ::noxide::__private::Operation {
-                    maintenance: false,
-                    query: #query, bind: Default::default(), scope: #scope, via: #via,
-                    filter: vec![#(#filters),*], disclose: vec![#(#disclosures),*],
-                list: #list, visibility: #visibility, fields: #fields,
-                    id: ::noxide::stable_id(concat!("query:", module_path!(), "::", stringify!(#name))),
-                    resource: <#resource as ::noxide::ResourceType>::definition().id,
-                    kind: #kind, policy: #policy,
-                }
-            }
-        }
-    })
-}
-
-fn query_operand(expression: &syn::Expr, resource: &syn::Type, hash: u32) -> syn::Result<Tokens> {
-    if let syn::Expr::Call(call) = expression
-        && matches!(call.func.as_ref(),syn::Expr::Path(path) if path.path.is_ident("param"))
-    {
-        if call.args.len() != 1 {
-            return Err(syn::Error::new(
-                expression.span(),
-                "param requires one name",
-            ));
-        }
-        let syn::Expr::Path(path) = &call.args[0] else {
-            return Err(syn::Error::new(expression.span(), "param requires a name"));
-        };
-        let name = path
-            .path
-            .get_ident()
-            .ok_or_else(|| syn::Error::new(expression.span(), "param requires a name"))?
-            .to_string();
-        Ok(quote!(::noxide::__private::Operand::Param(#name.into())))
-    } else {
-        Ok(
-            quote!({let value:&<#resource as ::noxide::FieldSpec<#hash>>::Value=&(#expression);::noxide::__private::Operand::Literal(::noxide::FieldValue::encode(value))}),
-        )
     }
 }
-#[allow(clippy::too_many_lines)]
-fn expand_aggregate(
-    declaration: OperationDeclaration,
-    item: syn::ItemStruct,
-) -> syn::Result<Tokens> {
-    let function = declaration.kind.to_string();
-    let source = &declaration.resource;
-    let name = &item.ident;
+
+fn check_aggregate_overrides(
+    declaration: &OperationDeclaration,
+    item: &syn::ItemStruct,
+) -> syn::Result<()> {
     if !declaration.policy.is_empty()
         || declaration.scope.is_some()
         || declaration.via.is_some()
@@ -399,6 +428,52 @@ fn expand_aggregate(
             "aggregate copies its named List query; authority and selection overrides are forbidden",
         ));
     }
+    Ok(())
+}
+
+fn via_tokens(declaration: &OperationDeclaration) -> Tokens {
+    if let Some((source, field)) = &declaration.via {
+        let hash = stable_id(&field.to_string());
+        quote!(Some(::noxide::__private::Via { source: <#source as ::noxide::QueryType>::operation().id,
+            field: <<#source as ::noxide::QueryType>::Resource as ::noxide::FieldSpec<#hash>>::KEY.into() }))
+    } else {
+        quote!(None)
+    }
+}
+
+fn query_operand(expression: &syn::Expr, resource: &syn::Type, hash: u32) -> syn::Result<Tokens> {
+    if let syn::Expr::Call(call) = expression
+        && matches!(call.func.as_ref(),syn::Expr::Path(path) if path.path.is_ident("param"))
+    {
+        if call.args.len() != 1 {
+            return Err(syn::Error::new(
+                expression.span(),
+                "param requires one name",
+            ));
+        }
+        let syn::Expr::Path(path) = &call.args[0] else {
+            return Err(syn::Error::new(expression.span(), "param requires a name"));
+        };
+        let name = path
+            .path
+            .get_ident()
+            .ok_or_else(|| syn::Error::new(expression.span(), "param requires a name"))?
+            .to_string();
+        Ok(quote!(::noxide::__private::Operand::Param(#name.into())))
+    } else {
+        Ok(
+            quote!({let value:&<#resource as ::noxide::FieldSpec<#hash>>::Value=&(#expression);::noxide::__private::Operand::Literal(::noxide::FieldValue::encode(value))}),
+        )
+    }
+}
+fn expand_aggregate(
+    declaration: OperationDeclaration,
+    item: syn::ItemStruct,
+) -> syn::Result<Tokens> {
+    let function = declaration.kind.to_string();
+    let source = &declaration.resource;
+    let name = &item.ident;
+    check_aggregate_overrides(&declaration, &item)?;
     let disclose = declaration.disclose_aggregate;
     let (definition, output, decode, field, check) = if function == "count" {
         if declaration.aggregate_field.is_some() {
