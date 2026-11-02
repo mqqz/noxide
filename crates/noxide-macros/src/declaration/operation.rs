@@ -36,24 +36,9 @@ pub(crate) struct OperationDeclaration {
     pub(crate) version: u32,
 }
 
-impl Parse for OperationDeclaration {
-    #[allow(clippy::too_many_lines)]
-    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        let kind: Ident = input.parse()?;
-        let resource;
-        parenthesized!(resource in input);
-        let resource_type = resource.parse()?;
-        let aggregate = matches!(kind.to_string().as_str(), "count" | "sum" | "min" | "max");
-        let aggregate_field = if aggregate && resource.peek(Token![,]) {
-            resource.parse::<Token![,]>()?;
-            Some(resource.parse()?)
-        } else {
-            None
-        };
-        if !resource.is_empty() {
-            return Err(resource.error("expected one resource type"));
-        }
-        let mut result = Self {
+impl OperationDeclaration {
+    fn empty(kind: Ident, resource: Type, aggregate_field: Option<Ident>) -> Self {
+        Self {
             aggregate_field,
             scalar_order: None,
             search: None,
@@ -71,7 +56,7 @@ impl Parse for OperationDeclaration {
             order: None,
             page_size: None,
             kind,
-            resource: resource_type,
+            resource,
             policy: Vec::new(),
             fields: Vec::new(),
             visible: None,
@@ -80,7 +65,265 @@ impl Parse for OperationDeclaration {
             inspect: None,
             inspection_fields: Vec::new(),
             version: 1,
+        }
+    }
+    fn parse_scope(&mut self, input: ParseStream<'_>) -> syn::Result<()> {
+        if self.kind != "list" {
+            return Err(input.error("scope requires list"));
+        }
+        let content;
+        parenthesized!(content in input);
+        self.scope = Some(content.parse()?);
+        if !content.is_empty() {
+            return Err(content.error("expected reference field"));
+        }
+        Ok(())
+    }
+    fn parse_via(&mut self, input: ParseStream<'_>) -> syn::Result<()> {
+        if self.kind != "read" {
+            return Err(input.error("via requires read"));
+        }
+        let content;
+        parenthesized!(content in input);
+        let source = content.parse()?;
+        content.parse::<Token![.]>()?;
+        let field = content.parse()?;
+        if !content.is_empty() {
+            return Err(content.error("expected source.field"));
+        }
+        self.via = Some((source, field));
+        Ok(())
+    }
+    fn parse_bind(&mut self, input: ParseStream<'_>) -> syn::Result<()> {
+        if self.kind != "create" {
+            return Err(input.error("bind requires create"));
+        }
+        let content;
+        parenthesized!(content in input);
+        let field = content.parse()?;
+        content.parse::<Token![=]>()?;
+        let target: Ident = content.parse()?;
+        if target != "target" {
+            return Err(content.error("binding requires target"));
+        }
+        content.parse::<Token![,]>()?;
+        let eligible: Ident = content.parse()?;
+        if eligible != "eligible" {
+            return Err(content.error("expected eligible"));
+        }
+        content.parse::<Token![=]>()?;
+        let query = content.parse()?;
+        if !content.is_empty() {
+            return Err(content.error("expected eligibility query"));
+        }
+        self.bind = Some((field, query));
+        Ok(())
+    }
+    fn parse_preview(&mut self, input: ParseStream<'_>) -> syn::Result<()> {
+        if self.kind != "list" {
+            return Err(input.error("preview requires list"));
+        }
+        let see_all = if input.peek(syn::token::Paren) {
+            let content;
+            parenthesized!(content in input);
+            let option: Ident = content.parse()?;
+            if option != "see_all" {
+                return Err(syn::Error::new(option.span(), "expected see_all"));
+            }
+            content.parse::<Token![=]>()?;
+            let route = content.parse()?;
+            if !content.is_empty() {
+                return Err(content.error("expected one preview destination"));
+            }
+            Some(route)
+        } else {
+            None
         };
+        self.preview = Some(see_all);
+        Ok(())
+    }
+    fn parse_filter(&mut self, input: ParseStream<'_>) -> syn::Result<()> {
+        if self.kind != "list" {
+            return Err(input.error("filter requires list"));
+        }
+        let content;
+        parenthesized!(content in input);
+        let mut seen = BTreeSet::new();
+        while !content.is_empty() {
+            let name: Ident = content.parse()?;
+            if !seen.insert(name.to_string()) {
+                return Err(syn::Error::new(name.span(), "duplicate filter field"));
+            }
+            content.parse::<Token![=]>()?;
+            self.filter.push((name, content.parse()?));
+            if !content.is_empty() {
+                content.parse::<Token![,]>()?;
+            }
+        }
+        Ok(())
+    }
+    fn parse_search(&mut self, input: ParseStream<'_>) -> syn::Result<()> {
+        if self.kind != "list" {
+            return Err(input.error("search requires list"));
+        }
+        let content;
+        parenthesized!(content in input);
+        let fields: Ident = content.parse()?;
+        if fields != "fields" {
+            return Err(content.error("search requires fields(...)"));
+        }
+        let names;
+        parenthesized!(names in content);
+        let names: Vec<Ident> = names
+            .parse_terminated(Ident::parse, Token![,])?
+            .into_iter()
+            .collect();
+        let unique: BTreeSet<_> = names.iter().map(ToString::to_string).collect();
+        if names.is_empty() || names.len() > 4 || names.len() != unique.len() {
+            return Err(content.error("search requires one to four distinct fields"));
+        }
+        content.parse::<Token![,]>()?;
+        let option: Ident = content.parse()?;
+        if option != "parameter" {
+            return Err(content.error("search requires parameter=name"));
+        }
+        content.parse::<Token![=]>()?;
+        let parameter = content.parse()?;
+        if !content.is_empty() {
+            return Err(content.error("unexpected search arguments"));
+        }
+        self.search = Some((names, parameter));
+        Ok(())
+    }
+    fn parse_range(&mut self, input: ParseStream<'_>) -> syn::Result<()> {
+        if self.kind != "list" {
+            return Err(input.error("range requires list"));
+        }
+        let content;
+        parenthesized!(content in input);
+        let field = content.parse()?;
+        let mut lower = None;
+        let mut upper = None;
+        while !content.is_empty() {
+            content.parse::<Token![,]>()?;
+            let bound: Ident = content.parse()?;
+            content.parse::<Token![=]>()?;
+            let inclusive: Ident = content.parse()?;
+            if inclusive != "inclusive" && inclusive != "exclusive" {
+                return Err(content.error("range requires inclusive(value) or exclusive(value)"));
+            }
+            let value;
+            parenthesized!(value in content);
+            let expression = value.parse()?;
+            if !value.is_empty() {
+                return Err(value.error("expected one range value"));
+            }
+            let slot = if bound == "lower" {
+                &mut lower
+            } else if bound == "upper" {
+                &mut upper
+            } else {
+                return Err(content.error("range requires lower or upper"));
+            };
+            if slot
+                .replace((expression, inclusive == "inclusive"))
+                .is_some()
+            {
+                return Err(content.error("duplicate range bound"));
+            }
+        }
+        if lower.is_none() && upper.is_none() {
+            return Err(content.error("range requires at least one bound"));
+        }
+        self.range = Some((field, lower, upper));
+        Ok(())
+    }
+    fn parse_order(&mut self, input: ParseStream<'_>) -> syn::Result<()> {
+        input.parse::<Token![=]>()?;
+        let order: Ident = input.parse()?;
+        if order == "field" && self.kind == "list" {
+            let content;
+            parenthesized!(content in input);
+            let field = content.parse()?;
+            content.parse::<Token![,]>()?;
+            let direction: Ident = content.parse()?;
+            content.parse::<Token![,]>()?;
+            let mode: Ident = content.parse()?;
+            if !content.is_empty()
+                || (direction != "ascending" && direction != "descending")
+                || (mode != "immutable" && mode != "live_view")
+            {
+                return Err(
+                    content.error("order field requires direction and immutable/live_view mode")
+                );
+            }
+            self.scalar_order = Some((field, direction, mode));
+            return Ok(());
+        }
+        if (order != "created_asc" && order != "created_desc") || self.kind != "list" {
+            return Err(syn::Error::new(
+                order.span(),
+                "list order must be created_asc or created_desc",
+            ));
+        }
+        self.order = Some(order);
+        Ok(())
+    }
+    fn parse_projection(&mut self, input: ParseStream<'_>, option: &Ident) -> syn::Result<()> {
+        let content;
+        parenthesized!(content in input);
+        let names = content.parse_terminated(Ident::parse, Token![,])?;
+        let mut seen = BTreeSet::new();
+        for name in &names {
+            if !seen.insert(name.to_string()) {
+                return Err(syn::Error::new(name.span(), "duplicate projected field"));
+            }
+        }
+        if option == "fields" {
+            self.fields = names.into_iter().collect();
+        } else {
+            self.inspection_fields = names.into_iter().collect();
+        }
+        Ok(())
+    }
+    fn parse_redirect(&mut self, input: ParseStream<'_>) -> syn::Result<()> {
+        input.parse::<Token![=]>()?;
+        let path: syn::Path = input.parse()?;
+        if path.is_ident("reference") && input.peek(syn::token::Paren) {
+            let args;
+            parenthesized!(args in input);
+            self.redirect_reference = Some(args.parse()?);
+            args.parse::<Token![,]>()?;
+            self.redirect = Some(args.parse()?);
+            if !args.is_empty() {
+                return Err(args.error("expected reference field and page"));
+            }
+        } else {
+            self.redirect = Some(path);
+        }
+        Ok(())
+    }
+}
+
+impl Parse for OperationDeclaration {
+    // A flat dispatch over declaration options.
+    #[allow(clippy::too_many_lines)]
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let kind: Ident = input.parse()?;
+        let resource;
+        parenthesized!(resource in input);
+        let resource_type = resource.parse()?;
+        let aggregate = matches!(kind.to_string().as_str(), "count" | "sum" | "min" | "max");
+        let aggregate_field = if aggregate && resource.peek(Token![,]) {
+            resource.parse::<Token![,]>()?;
+            Some(resource.parse()?)
+        } else {
+            None
+        };
+        if !resource.is_empty() {
+            return Err(resource.error("expected one resource type"));
+        }
+        let mut result = Self::empty(kind, resource_type, aggregate_field);
         let mut options = BTreeSet::new();
         while !input.is_empty() {
             input.parse::<Token![,]>()?;
@@ -96,95 +339,19 @@ impl Parse for OperationDeclaration {
             }
             match option.to_string().as_str() {
                 "scope" => {
-                    if result.kind != "list" {
-                        return Err(input.error("scope requires list"));
-                    }
-                    let content;
-                    parenthesized!(content in input);
-                    result.scope = Some(content.parse()?);
-                    if !content.is_empty() {
-                        return Err(content.error("expected reference field"));
-                    }
+                    result.parse_scope(input)?;
                 }
                 "via" => {
-                    if result.kind != "read" {
-                        return Err(input.error("via requires read"));
-                    }
-                    let content;
-                    parenthesized!(content in input);
-                    let source = content.parse()?;
-                    content.parse::<Token![.]>()?;
-                    let field = content.parse()?;
-                    if !content.is_empty() {
-                        return Err(content.error("expected source.field"));
-                    }
-                    result.via = Some((source, field));
+                    result.parse_via(input)?;
                 }
                 "bind" => {
-                    if result.kind != "create" {
-                        return Err(input.error("bind requires create"));
-                    }
-                    let content;
-                    parenthesized!(content in input);
-                    let field = content.parse()?;
-                    content.parse::<Token![=]>()?;
-                    let target: Ident = content.parse()?;
-                    if target != "target" {
-                        return Err(content.error("binding requires target"));
-                    }
-                    content.parse::<Token![,]>()?;
-                    let eligible: Ident = content.parse()?;
-                    if eligible != "eligible" {
-                        return Err(content.error("expected eligible"));
-                    }
-                    content.parse::<Token![=]>()?;
-                    let query = content.parse()?;
-                    if !content.is_empty() {
-                        return Err(content.error("expected eligibility query"));
-                    }
-                    result.bind = Some((field, query));
+                    result.parse_bind(input)?;
                 }
-
                 "preview" => {
-                    if result.kind != "list" {
-                        return Err(input.error("preview requires list"));
-                    }
-                    let see_all = if input.peek(syn::token::Paren) {
-                        let content;
-                        parenthesized!(content in input);
-                        let option: Ident = content.parse()?;
-                        if option != "see_all" {
-                            return Err(syn::Error::new(option.span(), "expected see_all"));
-                        }
-                        content.parse::<Token![=]>()?;
-                        let route = content.parse()?;
-                        if !content.is_empty() {
-                            return Err(content.error("expected one preview destination"));
-                        }
-                        Some(route)
-                    } else {
-                        None
-                    };
-                    result.preview = Some(see_all);
+                    result.parse_preview(input)?;
                 }
                 "filter" => {
-                    if result.kind != "list" {
-                        return Err(input.error("filter requires list"));
-                    }
-                    let content;
-                    parenthesized!(content in input);
-                    let mut seen = BTreeSet::new();
-                    while !content.is_empty() {
-                        let name: Ident = content.parse()?;
-                        if !seen.insert(name.to_string()) {
-                            return Err(syn::Error::new(name.span(), "duplicate filter field"));
-                        }
-                        content.parse::<Token![=]>()?;
-                        result.filter.push((name, content.parse()?));
-                        if !content.is_empty() {
-                            content.parse::<Token![,]>()?;
-                        }
-                    }
+                    result.parse_filter(input)?;
                 }
                 "disclose" => {
                     if result.kind != "list" {
@@ -198,79 +365,10 @@ impl Parse for OperationDeclaration {
                         .collect();
                 }
                 "search" => {
-                    if result.kind != "list" {
-                        return Err(input.error("search requires list"));
-                    }
-                    let content;
-                    parenthesized!(content in input);
-                    let fields: Ident = content.parse()?;
-                    if fields != "fields" {
-                        return Err(content.error("search requires fields(...)"));
-                    }
-                    let names;
-                    parenthesized!(names in content);
-                    let names: Vec<Ident> = names
-                        .parse_terminated(Ident::parse, Token![,])?
-                        .into_iter()
-                        .collect();
-                    let unique: BTreeSet<_> = names.iter().map(ToString::to_string).collect();
-                    if names.is_empty() || names.len() > 4 || names.len() != unique.len() {
-                        return Err(content.error("search requires one to four distinct fields"));
-                    }
-                    content.parse::<Token![,]>()?;
-                    let option: Ident = content.parse()?;
-                    if option != "parameter" {
-                        return Err(content.error("search requires parameter=name"));
-                    }
-                    content.parse::<Token![=]>()?;
-                    let parameter = content.parse()?;
-                    if !content.is_empty() {
-                        return Err(content.error("unexpected search arguments"));
-                    }
-                    result.search = Some((names, parameter));
+                    result.parse_search(input)?;
                 }
                 "range" => {
-                    if result.kind != "list" {
-                        return Err(input.error("range requires list"));
-                    }
-                    let content;
-                    parenthesized!(content in input);
-                    let field = content.parse()?;
-                    let mut lower = None;
-                    let mut upper = None;
-                    while !content.is_empty() {
-                        content.parse::<Token![,]>()?;
-                        let bound: Ident = content.parse()?;
-                        content.parse::<Token![=]>()?;
-                        let inclusive: Ident = content.parse()?;
-                        if inclusive != "inclusive" && inclusive != "exclusive" {
-                            return Err(content
-                                .error("range requires inclusive(value) or exclusive(value)"));
-                        }
-                        let value;
-                        parenthesized!(value in content);
-                        let expression = value.parse()?;
-                        if !value.is_empty() {
-                            return Err(value.error("expected one range value"));
-                        }
-                        let slot = if bound == "lower" {
-                            &mut lower
-                        } else if bound == "upper" {
-                            &mut upper
-                        } else {
-                            return Err(content.error("range requires lower or upper"));
-                        };
-                        if slot
-                            .replace((expression, inclusive == "inclusive"))
-                            .is_some()
-                        {
-                            return Err(content.error("duplicate range bound"));
-                        }
-                    }
-                    if lower.is_none() && upper.is_none() {
-                        return Err(content.error("range requires at least one bound"));
-                    }
-                    result.range = Some((field, lower, upper));
+                    result.parse_range(input)?;
                 }
                 "disclose_search" | "disclose_order" | "disclose_range" => {
                     if result.kind != "list" {
@@ -297,35 +395,7 @@ impl Parse for OperationDeclaration {
                     result.disclose_aggregate = true;
                 }
                 "order" => {
-                    input.parse::<Token![=]>()?;
-                    let order: Ident = input.parse()?;
-                    if order == "field" && result.kind == "list" {
-                        let content;
-                        parenthesized!(content in input);
-                        let field = content.parse()?;
-                        content.parse::<Token![,]>()?;
-                        let direction: Ident = content.parse()?;
-                        content.parse::<Token![,]>()?;
-                        let mode: Ident = content.parse()?;
-                        if !content.is_empty()
-                            || (direction != "ascending" && direction != "descending")
-                            || (mode != "immutable" && mode != "live_view")
-                        {
-                            return Err(content.error(
-                                "order field requires direction and immutable/live_view mode",
-                            ));
-                        }
-                        result.scalar_order = Some((field, direction, mode));
-                        continue;
-                    }
-                    if (order != "created_asc" && order != "created_desc") || result.kind != "list"
-                    {
-                        return Err(syn::Error::new(
-                            order.span(),
-                            "list order must be created_asc or created_desc",
-                        ));
-                    }
-                    result.order = Some(order);
+                    result.parse_order(input)?;
                 }
                 "page_size" => {
                     input.parse::<Token![=]>()?;
@@ -352,36 +422,10 @@ impl Parse for OperationDeclaration {
                     result.visible = Some((field, value));
                 }
                 "fields" | "inspect_fields" => {
-                    let content;
-                    parenthesized!(content in input);
-                    let names = content.parse_terminated(Ident::parse, Token![,])?;
-                    let mut seen = BTreeSet::new();
-                    for name in &names {
-                        if !seen.insert(name.to_string()) {
-                            return Err(syn::Error::new(name.span(), "duplicate projected field"));
-                        }
-                    }
-                    if option == "fields" {
-                        result.fields = names.into_iter().collect();
-                    } else {
-                        result.inspection_fields = names.into_iter().collect();
-                    }
+                    result.parse_projection(input, &option)?;
                 }
                 "redirect" => {
-                    input.parse::<Token![=]>()?;
-                    let path: syn::Path = input.parse()?;
-                    if path.is_ident("reference") && input.peek(syn::token::Paren) {
-                        let args;
-                        parenthesized!(args in input);
-                        result.redirect_reference = Some(args.parse()?);
-                        args.parse::<Token![,]>()?;
-                        result.redirect = Some(args.parse()?);
-                        if !args.is_empty() {
-                            return Err(args.error("expected reference field and page"));
-                        }
-                    } else {
-                        result.redirect = Some(path);
-                    }
+                    result.parse_redirect(input)?;
                 }
                 "inspect" => {
                     input.parse::<Token![=]>()?;
