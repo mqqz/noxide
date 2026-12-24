@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -30,6 +31,8 @@ def main():
             (project / "Cargo.toml").write_text(
                 f'[package]\nname={json.dumps(package)}\nversion="0.0.0"\nedition="2024"\n'
                 f'[dependencies]\nnoxide={{path={json.dumps(str(ROOT / "crates/noxide"))}}}\n[workspace]\n')
+            # Keep the reviewed versions; a fresh resolution fails offline once one is yanked.
+            shutil.copy(ROOT / "Cargo.lock", project)
             (project / "src").mkdir()
             snapshot = GOLDEN / (name + ".rs")
             frozen = snapshot if example and snapshot.exists() else source

@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -27,6 +28,8 @@ def main():
         work = Path(scratch)
         env = dict(os.environ, CARGO_TARGET_DIR=str(ROOT / "target/query-filters"))
         (work / "Cargo.toml").write_text('[package]\nname="filter_sdk"\nversion="0.0.0"\nedition="2024"\n[dependencies]\nnoxide={path=' + json.dumps(str(ROOT / "crates/noxide")) + '}\n[workspace]\n')
+        # Keep the reviewed versions; a fresh resolution fails offline once one is yanked.
+        shutil.copy(ROOT / "Cargo.lock", work)
         (work / "src").mkdir()
         for name, source, valid in cases:
             (work / "src/lib.rs").write_text(source)
