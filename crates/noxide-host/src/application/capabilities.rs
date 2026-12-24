@@ -317,6 +317,7 @@ impl Application {
                         let mut budget = ExecutionBudget::new(self.runtime.limits(), deadline);
                         let mut receipt_commit = false;
                         for _ in 0..3 {
+                            budget.begin_attempt();
                             let prepared = timeout_at(
                                 deadline,
                                 self.prepare_rotation(

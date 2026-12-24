@@ -306,9 +306,13 @@ external delivery subsystem.
 Automatic retries are bounded and restricted to specifically classified,
 definitely aborted conflicts. Each attempt repeats authorization and guest
 execution with a fresh transaction, Store, and grants while retaining the original
-submission and input. Retries share the request's wall-time and work budgets, and
-the total number of attempts is capped. Pin the admitted bundle and contract
-throughout: a deployment must not replace code midway through a retry.
+submission and input. Retries share the request's wall time, fuel, host-call
+allowance and statement ceiling. Each attempt gets its own 16 repository calls, so an
+action that fits once also fits after a conflict. At most three attempts run, which
+bounds a request at 48 repository calls. The shared statement ceiling can end a large
+PostgreSQL job sooner, after a second conflict; it then fails as busy. Pin the
+admitted bundle and contract throughout: a deployment must not replace code midway
+through a retry.
 Revocation can stop further attempts. Unknown commit outcomes require recovery.
 
 ## SQLite and PostgreSQL

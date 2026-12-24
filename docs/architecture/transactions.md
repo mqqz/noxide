@@ -80,9 +80,10 @@ outcome, incarnation and anonymous handover remains in the semantic receipt.
 
 The common invocation admission envelope holds request and database permits and
 preserves anonymous-write limits. Its execution budget retains one deadline,
-fuel, host-call and database-call allowance across retries. The WASM permit stays
-held through result preparation and receipt persistence. Web preparation captures
-navigation and handover before receipt write, deadline check and commit. A
+fuel and host-call allowance across retries, and gives each attempt its own 16
+database calls. The WASM permit stays held through result preparation and receipt
+persistence. Web preparation captures navigation and handover before receipt write,
+deadline check and commit. A
 headless execution has no navigation source and requires bounded non-rendering
 result preparation before the same write/check/commit sequence. The production
 job adapter uses this path with a stable invocation identity across retries; its
@@ -242,8 +243,9 @@ as retryable in `database.rs`. Creates keep quota, account-binding and
 initial-value handling. Deletes keep the referenced-child rejection.
 
 Each step charges one repository invocation from the existing budget of 16. Its
-SQL is fixed by step kind and schema and draws on the shared deadline and
-database-call budget.
+SQL is fixed by step kind and schema and draws on the shared deadline and the
+attempt's database-call budget. A retry after a definite rollback starts with a new
+budget of 16.
 
 ## Failure responses
 

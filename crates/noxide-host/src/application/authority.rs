@@ -71,14 +71,14 @@ mod tests {
     #[test]
     fn postcommit_authority_uses_only_unspent_and_reserved_calls() {
         let mut budget = ExecutionBudget::new(&Limits::default(), Instant::now());
-        budget.parent_redirect_attempt(true).unwrap();
+        budget.reserve_parent_redirect(true).unwrap();
         budget.spend(3).unwrap();
         assert_eq!(budget.take_delivery_calls().unwrap(), 11);
         assert_eq!(budget.database_calls, 0);
         assert_eq!(budget.take_delivery_calls().unwrap(), 0);
         assert!(
             budget.spend(1).is_err(),
-            "delivery cannot reset the original sixteen-call pool"
+            "delivery cannot reset the attempt's sixteen-call pool"
         );
     }
 }

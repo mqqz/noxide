@@ -46,6 +46,7 @@ impl Application {
                         // current delivery/read transaction's provider frontier.
                         let mut receipt_commit = None;
                         for _ in 0..3 {
+                            budget.begin_attempt();
                             let prepared = timeout_at(
                                 deadline,
                                 self.prepare_with_commit_evidence(
@@ -516,7 +517,7 @@ mod parent_redirect_budget_tests {
     use crate::{parent_tests, test_support as fixture};
 
     #[tokio::test]
-    async fn rolled_back_parent_mutations_reuse_navigation_reservation() {
+    async fn rolled_back_parent_mutations_refresh_database_calls() {
         let tmp = tempfile::tempdir().unwrap();
         retry_case(Database::sqlite(tmp.path().join("redirect-retries.db"))).await;
     }
@@ -538,6 +539,7 @@ mod parent_redirect_budget_tests {
         // Rollbacks deterministically reproduce two known-aborted transactions
         // without relying on database lock timing or a provider-specific error.
         for attempt in 0..3 {
+            budget.begin_attempt();
             let (tx, prepared) = app
                 .prepare(
                     &cookie,
@@ -551,7 +553,7 @@ mod parent_redirect_budget_tests {
                 .await
                 .unwrap();
             let mut tx = tx.unwrap();
-            assert_eq!(budget.database_calls, 16 - 4 - (attempt + 1) * 3);
+            assert_eq!(budget.database_calls, 16 - 4 - 3);
             if attempt < 2 {
                 tx.rollback().await.unwrap();
             } else {
@@ -586,7 +588,7 @@ mod parent_redirect_budget_tests {
 
     #[tokio::test]
     #[ignore = "requires NOXIDE_TEST_POSTGRES with CREATE DATABASE on a disposable cluster"]
-    async fn postgres_rolled_back_parent_mutations_reuse_navigation_reservation() {
+    async fn postgres_rolled_back_parent_mutations_refresh_database_calls() {
         use sqlx::Connection;
         let url = std::env::var("NOXIDE_TEST_POSTGRES").unwrap();
         let mut admin = sqlx::PgConnection::connect(&url).await.unwrap();
@@ -611,13 +613,24 @@ mod parent_redirect_budget_tests {
     }
 
     #[test]
-    fn exhausted_capture_budget_never_refreshes_on_retry() {
-        let mut budget = ExecutionBudget::new(&Limits::default(), Instant::now());
-        for _ in 0..6 {
-            budget.parent_redirect_attempt(false).unwrap();
-        }
-        assert_eq!(budget.database_calls, 0);
-        assert!(budget.parent_redirect_attempt(false).is_err());
-        assert_eq!(budget.database_calls, 0);
+    fn a_retry_refreshes_only_database_calls() {
+        let deadline = Instant::now();
+        let mut budget = ExecutionBudget::new(&Limits::default(), deadline);
+        budget.fuel = 7;
+        budget.host_calls = 5;
+        budget.reserve_parent_redirect(true).unwrap();
+        budget.spend(8).unwrap();
+        assert!(
+            budget.spend(1).is_err(),
+            "one attempt stays within its calls"
+        );
+        budget.begin_attempt();
+        assert_eq!((budget.fuel, budget.host_calls), (7, 5));
+        assert_eq!(budget.deadline, deadline);
+        assert_eq!(
+            budget.take_delivery_calls().unwrap(),
+            16,
+            "an aborted attempt's navigation reservation is not carried over"
+        );
     }
 }

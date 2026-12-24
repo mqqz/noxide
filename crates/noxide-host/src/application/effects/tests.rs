@@ -537,6 +537,21 @@ async fn real_success(database: Option<Database>, lost_ack: bool) {
     assert_eq!(case.state().await.2, first);
     case.close().await;
 }
+/// Each attempt needs most of the 16 database calls, so retries must not share them.
+async fn real_conflict_retry(database: Option<Database>) {
+    let case = Case::new(database, 1000, false).await;
+    let (submission, csrf) = case.form().await;
+    crate::failure_tests::known_conflicts(
+        2,
+        case.app
+            .submit(&case.cookie, 1, &submission, &csrf, Case::input(false)),
+    )
+    .await
+    .expect("the third attempt has a full database-call budget");
+    let (records, receipts, outbox, _) = case.state().await;
+    assert_eq!((records, receipts, outbox.len()), (1, 1, 2));
+    case.close().await;
+}
 async fn real_rollback(database: Option<Database>) {
     let case = Case::new(database, 1, false).await;
     let (submission, csrf) = case.form().await;
@@ -583,6 +598,30 @@ async fn real_job_source(database: Option<Database>) {
     assert_eq!(outbox[0].1["record"], rows[0].record.id);
     assert!(case.app.run_job_once().await.unwrap().is_none());
     assert_eq!(case.state().await.2, outbox);
+    case.close().await;
+}
+/// The same for a job, whose first attempt also pays for the claim. One conflict only:
+/// on PostgreSQL a second would reach the request's 256-statement ceiling.
+async fn real_job_conflict_retry(database: Option<Database>) {
+    let mut m = declarations(true);
+    m.actions[1].steps = vec![m.actions[1].steps[0].clone(); 3];
+    let case = Case::new_manifest(database, 1000, true, m).await;
+    let (submission, csrf) = case.form().await;
+    case.app
+        .submit(&case.cookie, 1, &submission, &csrf, Case::input(true))
+        .await
+        .unwrap();
+    let result = crate::failure_tests::known_conflict_once(case.app.run_job_once()).await;
+    assert!(matches!(
+        result.unwrap(),
+        Some(super::super::JobRunOutcome::Completed {
+            recovered: false,
+            ..
+        })
+    ));
+    let (records, receipts, outbox, rows) = case.state().await;
+    assert_eq!((records, receipts, outbox.len()), (1, 2, 1));
+    assert_eq!(rows[0].record.fields["body"], "finished");
     case.close().await;
 }
 async fn real_combined_budget(database: Option<Database>) {
@@ -663,8 +702,16 @@ async fn sqlite_real_action_effect_lost_ack_replays_once() {
     real_success(None, true).await;
 }
 #[tokio::test]
+async fn sqlite_real_action_effects_survive_two_conflicts() {
+    real_conflict_retry(None).await;
+}
+#[tokio::test]
 async fn sqlite_real_action_second_effect_failure_is_atomic() {
     real_rollback(None).await;
+}
+#[tokio::test]
+async fn sqlite_real_job_effect_survives_a_conflict() {
+    real_job_conflict_retry(None).await;
 }
 #[tokio::test]
 async fn sqlite_real_job_effect_uses_existing_core_and_snapshots() {
@@ -676,7 +723,15 @@ async fn postgres_real_action_effects_atomicity_and_replay() {
     use sqlx::Connection;
     let url = std::env::var("NOXIDE_TEST_POSTGRES").unwrap();
     let mut admin = sqlx::PgConnection::connect(&url).await.unwrap();
-    for mode in ["success", "ack", "rollback", "job", "combined"] {
+    for mode in [
+        "success",
+        "ack",
+        "conflict",
+        "rollback",
+        "job",
+        "job_conflict",
+        "combined",
+    ] {
         let name = format!(
             "nx_effect_action_{mode}_{}",
             std::time::SystemTime::now()
@@ -695,8 +750,10 @@ async fn postgres_real_action_effects_atomicity_and_replay() {
         match mode {
             "success" => real_success(db, false).await,
             "ack" => real_success(db, true).await,
+            "conflict" => real_conflict_retry(db).await,
             "rollback" => real_rollback(db).await,
             "job" => real_job_source(db).await,
+            "job_conflict" => real_job_conflict_retry(db).await,
             "combined" => real_combined_budget(db).await,
             _ => unreachable!(),
         }

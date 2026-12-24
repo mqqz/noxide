@@ -155,8 +155,8 @@ already captured stream can finish, and already-sent bytes cannot be recalled.
 
 The original private request root retains its actual 256-statement ceiling across
 classification, prefix, publication, action, navigation and cleanup. The action's
-logical 16-call and query's 4,096-call budgets are unchanged. Named metadata/action
-phases retain their existing caps; no transfer resets the outer deadline or meter.
+logical 16 calls per attempt and query's 4,096-call budgets are unchanged. Named
+metadata/action phases retain their existing caps; no transfer resets the outer deadline or meter.
 Kernel I/O can outlive cancellation: its bounded worker permit stays quarantined
 until physical exit, with no destructor filesystem cleanup or late publication.
 

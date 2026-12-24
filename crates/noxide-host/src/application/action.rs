@@ -346,7 +346,7 @@ impl Application {
             .transpose()?
             .is_some_and(|resource| resource.gate.is_some());
         if navigation.is_some() {
-            budget.parent_redirect_attempt(gated_destination)?;
+            budget.reserve_parent_redirect(gated_destination)?;
         }
         Ok(())
     }
@@ -925,19 +925,29 @@ fn input_digest(action: ActionCore<'_>, input: &Fields) -> Result<String> {
     )
 }
 
-// One budget survives every transaction retry; admission waits and bounded
-// transaction cleanup are separate from this execution deadline.
+/// Repository calls one transaction attempt may make.
+const ATTEMPT_DATABASE_CALLS: u32 = 16;
+
+// Every transaction retry shares the deadline, fuel and host calls. Database calls
+// are counted per attempt, so work that fits once also fits when a conflict makes it
+// run again; the three-attempt cap and the request's statement meter bound the total.
+// Admission waits and bounded transaction cleanup are separate from this deadline.
 pub(super) struct ExecutionBudget {
     pub(super) deadline: Instant,
     pub(super) fuel: u64,
     pub(super) host_calls: u32,
     pub(super) database_calls: u32,
-    parent_navigation_reserved: bool,
     navigation_calls: u32,
     // Hold admission through binding response preparation and receipt persistence.
     pub(super) wasm: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 impl ExecutionBudget {
+    /// Starts an attempt after the previous one definitely rolled back. Callers cap
+    /// the number of attempts.
+    pub(super) fn begin_attempt(&mut self) {
+        self.database_calls = ATTEMPT_DATABASE_CALLS;
+        self.navigation_calls = 0;
+    }
     pub(super) fn spend(&mut self, calls: u32) -> Result<()> {
         self.database_calls = self
             .database_calls
@@ -945,24 +955,13 @@ impl ExecutionBudget {
             .ok_or_else(|| anyhow::anyhow!("database call budget"))?;
         Ok(())
     }
-    pub(super) fn parent_redirect_attempt(&mut self, gated: bool) -> Result<()> {
-        // Navigation runs once after the successful commit, outside all retries.
-        // Its quota covers begin/commit, the target lookup and its optional gate.
-        if !self.parent_navigation_reserved {
-            let reserved = 4 + 2 * u32::from(gated);
-            self.database_calls = self
-                .database_calls
-                .checked_sub(reserved)
-                .ok_or_else(|| anyhow::anyhow!("database call budget"))?;
-            self.parent_navigation_reserved = true;
-            self.navigation_calls = reserved;
-        }
-        // Each attempt actually captures the parent with storage_resource + load.
-        // Charge before calling it so errors and rolled-back work stay charged.
-        self.database_calls = self
-            .database_calls
-            .checked_sub(2)
-            .ok_or_else(|| anyhow::anyhow!("database call budget"))?;
+    /// Charges an attempt's parent capture (`storage_resource` and `load`), and sets
+    /// aside the calls that navigation makes once after the successful commit:
+    /// begin/commit, the target lookup and its optional gate.
+    pub(super) fn reserve_parent_redirect(&mut self, gated: bool) -> Result<()> {
+        let navigation = 4 + 2 * u32::from(gated);
+        self.spend(navigation + 2)?;
+        self.navigation_calls = navigation;
         Ok(())
     }
     pub(super) fn take_delivery_calls(&mut self) -> Result<u32> {
@@ -979,8 +978,7 @@ impl ExecutionBudget {
             deadline,
             fuel: limits.fuel,
             host_calls: limits.host_calls,
-            database_calls: 16,
-            parent_navigation_reserved: false,
+            database_calls: ATTEMPT_DATABASE_CALLS,
             navigation_calls: 0,
             wasm: None,
         }

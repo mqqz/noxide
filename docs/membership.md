@@ -92,7 +92,7 @@ a follow to that parent must still deny because the parent itself is expired.
 An Owner OR membership policy remains owner-readable after membership revocation
 or expiry. A child List grant never substitutes for a parent Read grant.
 
-Postcommit delivery uses the unspent portion of the existing total 16-call action
+Postcommit delivery uses the unspent portion of the committed attempt's 16-call
 pool plus its already-deducted navigation reserve (four calls, or six for a gated
 destination). Transferring those calls zeros the source. It does not add a new
 allowance. Fresh delivery catalog, clock and membership work charges this same

@@ -100,6 +100,10 @@ impl Application {
     ) -> Result<JobRunOutcome> {
         let mut fixed_capture = None;
         for attempt_index in 0..3 {
+            // The first attempt continues the allowance that the claim already used.
+            if attempt_index > 0 {
+                budget.begin_attempt();
+            }
             let mut tx = self.database.begin(budget.deadline.into_std()).await?;
             self.admission(&mut tx, false).await?;
             let mut admitted_time = None;
