@@ -108,7 +108,7 @@ impl Transaction {
         let mut after = 0i64;
         loop {
             checkpoint.checkpoint()?;
-            let rows = self.fetch::<1>("SELECT CAST(id AS TEXT) FROM nx_records WHERE resource=$1 AND id>$2 ORDER BY id LIMIT 64", &[storage.into(), after.into()]).await?;
+            let rows = self.fetch::<1>("SELECT CAST(id AS TEXT) FROM nx_records WHERE resource=$1 AND id>$2 ORDER BY nx_records.id LIMIT 64", &[storage.into(), after.into()]).await?;
             if rows.is_empty() {
                 break;
             }

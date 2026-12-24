@@ -117,7 +117,11 @@ impl FrontierContext<'_> {
             ListOrder::Field { .. } => plan
                 .scalar(self.manifest)?
                 .order_sql(self.tx.query_provider()?)?,
-            _ => sql!("created_seq {},id {}", plan.direction(), plan.direction()),
+            _ => sql!(
+                "nx_records.created_seq {},nx_records.id {}",
+                plan.direction(),
+                plan.direction()
+            ),
         })
     }
     fn query_restrictions(

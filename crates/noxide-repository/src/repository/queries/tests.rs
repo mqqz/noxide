@@ -716,3 +716,72 @@ async fn sqlite_principal_selection_aggregates_recheck_each_principal() {
             .await;
     }
 }
+
+/// Numeric order must survive the change from one digit to two: comparing IDs as text
+/// puts 10 before 9, which the host rejects as an invalid stream.
+async fn digit_length_case(db: Database) {
+    let mut m = manifest();
+    m.operations[0].query = None;
+    m.routes[0].params.clear();
+    let storage = fixture(&db, &m).await;
+    let mut tx = begin(&db).await;
+    for id in [9, 10, 11] {
+        insert(&mut tx, storage, id, ALICE, "rust", 1, false).await;
+    }
+    tx.commit().await.unwrap();
+    owner()
+        .await
+        .run(async {
+            let mut e = effects(begin(&db).await, &m);
+            let count: AggregateResult =
+                serde_json::from_slice(&e.invoke(4, 0).await.unwrap()).unwrap();
+            assert_eq!(count, Ok(query::AggregateValue::Count(6)));
+            e.tx.rollback().await.unwrap();
+        })
+        .await;
+    // Records 4, 9, 10 and 11 share a rank, so their IDs decide the order.
+    let list = m.operations[0].list.as_mut().unwrap();
+    list.page_size = 20;
+    list.order = ListOrder::Field {
+        field: "rank".into(),
+        direction: query::Direction::Ascending,
+        mode: query::SortMode::Immutable,
+    };
+    db.reconcile_query_indexes(&m).await.unwrap();
+    owner()
+        .await
+        .run(async {
+            let mut e = effects(begin(&db).await, &m);
+            let rows: Vec<Record> = serde_json::from_slice(&e.invoke(1, 0).await.unwrap()).unwrap();
+            assert_eq!(
+                rows.iter().map(|r| r.id).collect::<Vec<_>>(),
+                [4, 9, 10, 11, 2, 3]
+            );
+            e.tx.rollback().await.unwrap();
+        })
+        .await;
+}
+#[tokio::test]
+async fn sqlite_orders_ids_of_different_lengths_as_numbers() {
+    let dir = tempfile::tempdir().unwrap();
+    digit_length_case(Database::sqlite(dir.path().join("digits.db"))).await;
+}
+#[tokio::test]
+#[ignore = "requires NOXIDE_TEST_POSTGRES"]
+async fn postgres_orders_ids_of_different_lengths_as_numbers() {
+    use sqlx::Connection;
+    let url = std::env::var("NOXIDE_TEST_POSTGRES").unwrap();
+    let mut admin = sqlx::PgConnection::connect(&url).await.unwrap();
+    let name = format!("nx_query_digits_{}", crate::security::record_id().unwrap());
+    sqlx::query(&format!("CREATE DATABASE {name}"))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+    let mut case = url::Url::parse(&url).unwrap();
+    case.set_path(&name);
+    digit_length_case(Database::postgres(case.as_str()).unwrap()).await;
+    sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+}

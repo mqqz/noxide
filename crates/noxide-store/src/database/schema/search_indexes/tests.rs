@@ -305,3 +305,74 @@ async fn reviewer_postgres_indexed_field_replacement_stays_searchable() {
     let fixture = format!("{}/{name}", url.rsplit_once('/').unwrap().0);
     indexed_field_replacement_contract(Database::postgres(&fixture).unwrap()).await;
 }
+
+/// Records are read 64 at a time in ID order. IDs of different lengths must not make
+/// a later batch skip any.
+async fn rebuild_indexes_every_record(db: Database) {
+    const RECORDS: i64 = 300;
+    let source = declarations();
+    db.initialize().await.unwrap();
+    db.reconcile_query_indexes(&source).await.unwrap();
+    let mut tx = db.begin_schema().await.unwrap();
+    let storage = tx.storage_key(&source.resources[0].name).await.unwrap();
+    let fields = serde_json::to_string(&noxide_protocol::Fields::from([(
+        source.resources[0].fields[0].name.clone(),
+        "rust".to_owned(),
+    )]))
+    .unwrap();
+    for n in 1..=RECORDS {
+        // Spread like random 63-bit IDs: mostly 19 digits, some shorter.
+        let id = (i128::from(n) * 6_364_136_223_846_793_005) % i128::from(i64::MAX);
+        tx.execute("INSERT INTO nx_records(resource,id,owner,tenant,fields,incarnation,revision,cap_version,created_seq) VALUES($1,$2,NULL,'',$3,'rebuild',1,NULL,$4)", &[storage.into(), i64::try_from(id).unwrap().into(), fields.as_str().into(), n.into()]).await.unwrap();
+    }
+    tx.execute(
+        "UPDATE nx_creation_counter SET value=$1 WHERE singleton=1",
+        &[RECORDS.into()],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let target = indexed(&source, 16_384);
+    let add = migration(
+        &source,
+        &target,
+        MigrationOp::AddSearchIndex {
+            resource: source.resources[0].name.clone(),
+        },
+    );
+    db.schema_apply(&target, &add).await.unwrap();
+    let [records, _, _, postings] = counts(&db).await;
+    assert_eq!(records, RECORDS.to_string());
+    assert_eq!(postings, records, "one posting per record");
+}
+
+#[tokio::test]
+async fn sqlite_rebuild_indexes_every_record() {
+    let dir = tempfile::tempdir().unwrap();
+    rebuild_indexes_every_record(Database::sqlite(dir.path().join("rebuild.db"))).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable NOXIDE_TEST_POSTGRES with CREATE DATABASE"]
+async fn postgres_rebuild_indexes_every_record() {
+    let url = std::env::var("NOXIDE_TEST_POSTGRES").unwrap();
+    let name = format!(
+        "nx_search_rebuild_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let mut admin = sqlx::PgConnection::connect(&url).await.unwrap();
+    sqlx::query(&format!("CREATE DATABASE {name}"))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+    let fixture = format!("{}/{name}", url.rsplit_once('/').unwrap().0);
+    rebuild_indexes_every_record(Database::postgres(&fixture).unwrap()).await;
+    sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+}

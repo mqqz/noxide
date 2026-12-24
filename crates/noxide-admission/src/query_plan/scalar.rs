@@ -93,7 +93,7 @@ impl Scalar {
     pub fn order_sql(&self, provider: NativeProvider) -> Result<Sql> {
         let direction = self.direction();
         Ok(sql!(
-            "{} {direction},id {direction}",
+            "{} {direction},nx_records.id {direction}",
             self.expression(provider)?
         ))
     }
@@ -232,7 +232,7 @@ mod tests {
         let descending = Scalar::new(&number(), Direction::Descending).unwrap();
         assert_eq!(
             descending.order_sql(NativeProvider::Sqlite).unwrap(),
-            "CAST(json_extract(fields, '$.\"rank\"') AS BIGINT) DESC,id DESC"
+            "CAST(json_extract(fields, '$.\"rank\"') AS BIGINT) DESC,nx_records.id DESC"
         );
         assert!(
             descending
@@ -244,11 +244,11 @@ mod tests {
         let binary = Scalar::new(&field(FieldKind::Text), Direction::Ascending).unwrap();
         assert_eq!(
             binary.order_sql(NativeProvider::Sqlite).unwrap(),
-            "(json_extract(fields, '$.\"rank\"')) COLLATE BINARY ASC,id ASC"
+            "(json_extract(fields, '$.\"rank\"')) COLLATE BINARY ASC,nx_records.id ASC"
         );
         assert_eq!(
             binary.order_sql(NativeProvider::Postgres).unwrap(),
-            "((fields::jsonb ->> 'rank')) COLLATE \"C\" ASC,id ASC"
+            "((fields::jsonb ->> 'rank')) COLLATE \"C\" ASC,nx_records.id ASC"
         );
     }
     #[test]
