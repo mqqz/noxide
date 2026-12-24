@@ -456,7 +456,7 @@ async fn open_registration_uses_host_forms_csrf_and_all_password_hash_bounds() {
             StatusCode::SEE_OTHER
         );
     }
-    while app.admission_limits().argon2_attempts.allow() {}
+    app.admission_limits().argon2_attempts.exhaust();
     assert_eq!(
         post(
             router,

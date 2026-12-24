@@ -804,7 +804,7 @@ async fn anonymous_http_csrf_cookie_flags_rotation_and_write_limits() {
     )
     .unwrap();
     assert!(!rotation.contains(&old));
-    while app.admission_limits().anonymous_write_attempts.allow() {}
+    app.admission_limits().anonymous_write_attempts.exhaust();
     assert_eq!(
         post(
             router.clone(),

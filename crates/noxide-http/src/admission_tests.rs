@@ -173,7 +173,7 @@ async fn busy_responses_are_identical_across_every_admission_resource() {
         let held = if let Some(permits) = permits {
             fill(&app, permits).await
         } else {
-            while app.admission_limits().argon2_attempts.allow() {}
+            app.admission_limits().argon2_attempts.exhaust();
             Vec::new()
         };
         let request = if cause >= 3 {

@@ -138,6 +138,14 @@ impl RateWindow {
     pub fn allow(&self) -> bool {
         self.at(Instant::now())
     }
+    /// Refuses every attempt for the next hour. Calling `allow` until it refuses is
+    /// not enough for a test: the next token can arrive before its request does.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn exhaust(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.credit = 0;
+        state.last = Instant::now() + Duration::from_secs(3600);
+    }
     fn at(&self, now: Instant) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let refill = now
@@ -148,7 +156,8 @@ impl RateWindow {
             .credit
             .saturating_add(refill)
             .min(u128::from(self.per_minute) * Self::TOKEN);
-        state.last = now;
+        // Callers read the clock before taking the lock, so `now` can be behind.
+        state.last = state.last.max(now);
         if state.credit < Self::TOKEN {
             return false;
         }
@@ -625,6 +634,28 @@ mod tests {
             assert!(window.at(now + Duration::from_secs(600)));
         }
         assert!(!window.at(now + Duration::from_secs(600)));
+    }
+
+    #[test]
+    fn an_exhausted_rate_window_stays_exhausted_as_time_passes() {
+        let window = RateWindow::new(ARGON2_PER_MINUTE);
+        let now = Instant::now();
+        window.exhaust();
+        for second in [0, 1, 2, 600] {
+            assert!(!window.at(now + Duration::from_secs(second)));
+        }
+    }
+
+    #[test]
+    fn a_late_clock_reading_does_not_refill_the_same_time_twice() {
+        let window = RateWindow::new(ARGON2_PER_MINUTE);
+        let start = window.state.lock().unwrap().last;
+        for _ in 0..ARGON2_PER_MINUTE {
+            assert!(window.at(start));
+        }
+        assert!(window.at(start + Duration::from_secs(1)));
+        assert!(!window.at(start));
+        assert!(!window.at(start + Duration::from_secs(1)));
     }
 
     #[tokio::test]
