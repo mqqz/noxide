@@ -25,7 +25,9 @@ pub use noxide_effects::effect_deployment;
 pub use noxide_jobs::job_deployment;
 pub use noxide_render as render;
 pub use noxide_repository::repository;
-pub use noxide_store::{Database, StoreResources};
+pub use noxide_store::{
+    Database, StoreResources, database::lifecycle::meter::MAX_DATABASE_STATEMENTS,
+};
 pub use operator_roles::{RoleAdmin, RoleAssignment, RoleScope};
 pub use security::HostKeys;
 #[cfg(any(test, feature = "test-support"))]

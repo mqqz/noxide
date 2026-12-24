@@ -128,7 +128,7 @@ contains network I/O or secret-file reads. An uncertain commit is checked throug
 durable fenced state before any later POST.
 
 Each delivery has one 30-second Root shared by all phases, 16 logical database
-calls and at most 256 actual statements. Connect is bounded to ten seconds, and
+calls and at most 512 actual statements. Connect is bounded to ten seconds, and
 the transport receives the original work deadline minus a two-second finalization
 reserve. The source action keeps its existing fuel and request deadline. Two
 physical delivery slots have a separate registry/database lane from jobs and the

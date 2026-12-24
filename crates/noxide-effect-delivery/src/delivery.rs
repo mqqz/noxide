@@ -16,6 +16,7 @@ use noxide_effects::{
     effect_deployment::{EffectDeployment, EffectiveEffectDeployment},
 };
 use noxide_protocol::Manifest;
+use noxide_store::database::lifecycle::meter::MAX_DATABASE_STATEMENTS;
 use noxide_store::{
     Database,
     database::{
@@ -187,7 +188,7 @@ impl EffectDelivery {
             URL_SAFE_NO_PAD.encode(identity.finalize()),
             URL_SAFE_NO_PAD.encode(approved),
             effective,
-            256,
+            MAX_DATABASE_STATEMENTS,
         ))
     }
     pub fn from_parts(
@@ -213,8 +214,8 @@ impl EffectDelivery {
     }
     pub fn with_database_statement_limit(mut self, limit: u16) -> Result<Self> {
         ensure!(
-            (1..=256).contains(&limit),
-            "database statement limit must be between 1 and 256"
+            (1..=MAX_DATABASE_STATEMENTS).contains(&limit),
+            "database statement limit must be between 1 and {MAX_DATABASE_STATEMENTS}"
         );
         self.statement_limit = limit;
         Ok(self)

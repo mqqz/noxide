@@ -333,9 +333,9 @@ mod database_statement_config_tests {
             serde_json::from_value::<Config>(config.clone())
                 .unwrap()
                 .database_statement_limit,
-            256
+            512
         );
-        for limit in [1_u16, 64, 256] {
+        for limit in [1_u16, 64, 512] {
             let mut value = config.clone();
             value["database_statement_limit"] = limit.into();
             assert_eq!(
@@ -347,7 +347,7 @@ mod database_statement_config_tests {
         }
         for limit in [
             serde_json::json!(0),
-            serde_json::json!(257),
+            serde_json::json!(513),
             serde_json::json!(65536),
             serde_json::json!(-1),
             serde_json::json!(1.5),

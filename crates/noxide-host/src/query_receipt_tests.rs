@@ -175,7 +175,7 @@ async fn four_step_receipts_case(db: Database) {
     assert_eq!(roots.len(), 1, "four-step abort/retry retains one root");
     let (free, reserved, spent) = roots[0].statement_snapshot();
     assert_eq!(reserved, 0);
-    assert_eq!(free + spent, 256);
+    assert_eq!(free + spent, crate::MAX_DATABASE_STATEMENTS);
     eprintln!(
         "four-step actual SQL:spent={spent} free={free} reserved={reserved}, includes abort/retry/receipt/navigation"
     );

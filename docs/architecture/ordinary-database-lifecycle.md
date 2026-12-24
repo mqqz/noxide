@@ -71,8 +71,8 @@ request-permit ownership for operator commands.
 
 ## Actual statement accounting
 
-One root owns the ordinary request's supplemental maximum of256 charged provider
-statements. Application::with_database_statement_limit(u16) may lower it to1..=256
+One root owns the ordinary request's supplemental maximum of 512 charged provider
+statements. Application::with_database_statement_limit(u16) may lower it to 1..=512
 before active/quarantined work; every created request keeps its own immutable
 allowance. Existing logical16 action calls,4096 list calls, rows, bytes, candidates,
 queues and phase deadlines remain enforced. Classification, endpoint work, retries,

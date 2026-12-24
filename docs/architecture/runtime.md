@@ -309,8 +309,8 @@ execution with a fresh transaction, Store, and grants while retaining the origin
 submission and input. Retries share the request's wall time, fuel, host-call
 allowance and statement ceiling. Each attempt gets its own 16 repository calls, so an
 action that fits once also fits after a conflict. At most three attempts run, which
-bounds a request at 48 repository calls. The shared statement ceiling can end a large
-PostgreSQL job sooner, after a second conflict; it then fails as busy. Pin the
+bounds a request at 48 repository calls. The shared statement ceiling still
+applies; a request that reaches it before committing fails as busy. Pin the
 admitted bundle and contract throughout: a deployment must not replace code midway
 through a retry.
 Revocation can stop further attempts. Unknown commit outcomes require recovery.
@@ -612,7 +612,7 @@ small portable rules such as identifier grammar are shared with producers.
 One host-created request scope starts before admission and session classification.
 Admission, body reading, retries, receipt checks and navigation retain that scope's
 original deadline. Existing fuel, host-call and logical database-call allowances
-remain; an additional ceiling of 256 actual SQL statements covers setup, work,
+remain; an additional ceiling of 512 actual SQL statements covers setup, work,
 control and cleanup across the same request. Operators may lower this ceiling.
 The final 50ms of the existing phase is reserved for cleanup within its original
 total. Cancellation retains provider capacity until physical stop is confirmed;

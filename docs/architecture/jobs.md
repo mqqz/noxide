@@ -96,7 +96,7 @@ metadata has a separate 24 KiB serialized ceiling.
 A production worker carries one request root, original deadline, actual statement
 meter and remaining logical calls across claim and invocation. Durable time and the
 claim consume the first attempt's 16-call allowance. Execution preserves the existing fuel,
-host-call and memory limits; actual provider statements remain capped at 256 or the
+host-call and memory limits; actual provider statements remain capped at 512 or the
 operator's lower request ceiling. An internal retry after a definite
 rollback gets 16 new logical calls; it cannot replenish the deadline, statement meter,
 fuel, host calls or memory. Three attempts are the maximum.

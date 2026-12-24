@@ -198,8 +198,9 @@ impl Application {
     pub fn with_database_statement_limit(mut self, limit: u16) -> Result<Self> {
         self.request_lifecycle.ensure_idle()?;
         ensure!(
-            (1..=256).contains(&limit),
-            "database statement limit must be between 1 and 256"
+            (1..=crate::MAX_DATABASE_STATEMENTS).contains(&limit),
+            "database statement limit must be between 1 and {}",
+            crate::MAX_DATABASE_STATEMENTS
         );
         self.limits.database_statements = limit;
         Ok(self)
@@ -427,7 +428,7 @@ impl Application {
             },
             limits: state::RequestLimits {
                 admission: admission_limits,
-                database_statements: 256,
+                database_statements: crate::MAX_DATABASE_STATEMENTS,
             },
             keys: Arc::new(keys),
             database,

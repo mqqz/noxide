@@ -609,8 +609,8 @@ async fn real_job_source(database: Option<Database>) {
     assert_eq!(case.state().await.2, outbox);
     case.close().await;
 }
-/// The same for a job, whose first attempt also pays for the claim. One conflict only:
-/// on PostgreSQL a second would reach the request's 256-statement ceiling.
+/// The same for a job, whose first attempt also pays for the claim. On
+/// PostgreSQL this also needs the statement ceiling to cover all three attempts.
 async fn real_job_conflict_retry(database: Option<Database>) {
     let mut m = declarations(true);
     m.actions[1].steps = vec![m.actions[1].steps[0].clone(); 3];
@@ -620,7 +620,7 @@ async fn real_job_conflict_retry(database: Option<Database>) {
         .submit(&case.cookie, 1, &submission, &csrf, Case::input(true))
         .await
         .unwrap();
-    let result = crate::failure_tests::known_conflict_once(case.app.run_job_once()).await;
+    let result = crate::failure_tests::known_conflicts(2, case.app.run_job_once()).await;
     assert!(matches!(
         result.unwrap(),
         Some(super::super::JobRunOutcome::Completed {
@@ -719,7 +719,7 @@ async fn sqlite_real_action_second_effect_failure_is_atomic() {
     real_rollback(None).await;
 }
 #[tokio::test]
-async fn sqlite_real_job_effect_survives_a_conflict() {
+async fn sqlite_real_job_effect_survives_two_conflicts() {
     real_job_conflict_retry(None).await;
 }
 #[tokio::test]

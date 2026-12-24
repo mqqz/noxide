@@ -4,6 +4,10 @@ use super::*;
 pub(in crate::database) const ORDINARY_SQLITE_STARTUP: u16 = 3;
 #[cfg(test)]
 pub(in crate::database) const BOOTSTRAP_SQLITE_STARTUP: u16 = 4;
+/// The most statements one request may issue, and the default; operators may lower it.
+/// It leaves room for three attempts of a large PostgreSQL action, with their setup,
+/// post-commit navigation and cleanup.
+pub const MAX_DATABASE_STATEMENTS: u16 = 512;
 pub const POSTGRES_CLEANUP: u16 = 40;
 
 #[derive(Debug)]
@@ -26,7 +30,7 @@ pub(in crate::database) struct Meter(Mutex<State>);
 impl Meter {
     pub(super) fn new(limit: u16) -> Arc<Self> {
         assert!(
-            (1..=256).contains(&limit),
+            (1..=MAX_DATABASE_STATEMENTS).contains(&limit),
             "host statement limit outside approved bound"
         );
         Arc::new(Self(Mutex::new(State {

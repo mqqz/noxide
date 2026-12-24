@@ -269,8 +269,8 @@ sent to that worker, though a worker never serves two accounts. The server stops
 under a supervisor that restarts it. See
 [guest workers](architecture/layers.md#guest-workers).
 
-The optional `database_statement_limit` is an integer from 1 through 256 and
-defaults to 256. It lowers the ordinary request's shared SQL statement ceiling,
+The optional `database_statement_limit` is an integer from 1 through 512 and
+defaults to 512. It lowers the ordinary request's shared SQL statement ceiling,
 including setup, retries and cleanup. Requests exceeding it become unavailable.
 Offline operator commands retain their separate bounded deadlines.
 

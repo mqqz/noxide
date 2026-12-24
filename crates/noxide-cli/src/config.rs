@@ -1,7 +1,7 @@
 //! Runtime configuration shared by the `noxide` command and the deployed processes.
 #![allow(dead_code)]
 use anyhow::{Context, Result, ensure};
-use noxide_host::{Database, HostKeys};
+use noxide_host::{Database, HostKeys, MAX_DATABASE_STATEMENTS};
 use serde::Deserialize;
 use std::{
     io::{Read, Write},
@@ -115,16 +115,16 @@ fn signed_in_reserve<'de, D: serde::Deserializer<'de>>(
     Ok(value)
 }
 fn default_database_statement_limit() -> u16 {
-    256
+    MAX_DATABASE_STATEMENTS
 }
 fn database_statement_limit<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<u16, D::Error> {
     let value = u16::deserialize(deserializer)?;
-    if !(1..=256).contains(&value) {
-        return Err(serde::de::Error::custom(
-            "database_statement_limit must be between 1 and 256",
-        ));
+    if !(1..=MAX_DATABASE_STATEMENTS).contains(&value) {
+        return Err(serde::de::Error::custom(format!(
+            "database_statement_limit must be between 1 and {MAX_DATABASE_STATEMENTS}",
+        )));
     }
     Ok(value)
 }

@@ -153,7 +153,7 @@ is never polled. Stream admission remains held until completion/timeout and the
 actual native worker's exit. Revocation stops newly authorized streams; an
 already captured stream can finish, and already-sent bytes cannot be recalled.
 
-The original private request root retains its actual 256-statement ceiling across
+The original private request root retains its actual 512-statement ceiling across
 classification, prefix, publication, action, navigation and cleanup. The action's
 logical 16 calls per attempt and query's 4,096-call budgets are unchanged. Named
 metadata/action phases retain their existing caps; no transfer resets the outer deadline or meter.
