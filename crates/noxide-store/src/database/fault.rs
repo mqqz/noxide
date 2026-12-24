@@ -69,6 +69,7 @@ pub async fn pause(plan: &Plan) {
     if let Some(path) = &plan.marker {
         std::fs::write(path, b"at fault boundary").unwrap();
     }
+    plan.reached.notify_one();
     std::future::pending::<()>().await;
 }
 pub async fn after_effect(tx: &mut Transaction) -> anyhow::Result<()> {

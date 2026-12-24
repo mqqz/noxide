@@ -389,17 +389,16 @@ async fn faults(db: Database) {
     assert_eq!(repeated.hits.load(Ordering::SeqCst), 3);
     assert_eq!(counts(&db).await, (1, 1));
     let cancelled = plan(Point::Effect, Mode::Pause, 1);
-    assert!(
-        tokio::time::timeout(
-            Duration::from_millis(100),
-            FAULT.scope(
-                cancelled.clone(),
-                app.submit(&session, 1, &submission, &csrf, input.clone())
-            )
-        )
-        .await
-        .is_err()
-    );
+    // Cancel at the fault itself: a fixed delay can end before a slow host gets there.
+    tokio::select! {
+        _ = FAULT.scope(
+            cancelled.clone(),
+            app.submit(&session, 1, &submission, &csrf, input.clone()),
+        ) => panic!("a paused submission finished"),
+        reached = tokio::time::timeout(Duration::from_secs(10), cancelled.reached.notified()) => {
+            reached.expect("the submission reaches its effect");
+        }
+    }
     assert_eq!(cancelled.hits.load(Ordering::SeqCst), 1);
     assert_eq!(counts(&db).await, (1, 1));
     let lost = plan(Point::Commit, Mode::LoseAck, 1);

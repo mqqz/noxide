@@ -373,7 +373,16 @@ impl Case {
         }
     }
     async fn form(&self) -> (String, String) {
-        let page = self.app.view(&self.cookie, 1, None).await.unwrap();
+        // Another connection can hold the database under load; only retry that.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let page = loop {
+            match self.app.view(&self.cookie, 1, None).await {
+                Err(RequestError::Busy) if std::time::Instant::now() < deadline => {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                page => break page.unwrap(),
+            }
+        };
         let html = String::from_utf8(page.body).unwrap();
         (
             fixture::hidden(&html, "_submission"),
