@@ -16,9 +16,6 @@ impl Application {
             // A real private database connection is opened outside every request,
             // session, worker and Wasm lane. There is no shared connection pool.
             // try_acquire gives one active maintenance transaction and no queue.
-            let permit = self.time.maintenance.clone().try_acquire_owned()?;
-            let mut lease =
-                MaintenanceLease::new(permit, deadline.into_std(), self.time.freshness.clone());
             if self
                 .identity
                 .manifest
@@ -30,7 +27,7 @@ impl Application {
             }
             self.web.presentation.validate(&self.identity.manifest)?;
             self.prepare_effect_delivery(deadline.into_std()).await?;
-            lease.begin(&self.database).await?;
+            let mut lease = self.activation_lease(deadline).await?;
             let tx = lease.tx();
             tx.check_storage().await?;
             tx.bind_schema(&self.identity.manifest).await?;
@@ -96,6 +93,25 @@ impl Application {
             jobs.lifecycle.drain().await?;
         }
         Ok(())
+    }
+
+    /// Another process's tick can hold the clock row for a moment. A tick skips its turn
+    /// then, but startup has no later turn, so it waits for up to half of its deadline.
+    async fn activation_lease(&self, deadline: Instant) -> Result<MaintenanceLease> {
+        let give_up = Instant::now() + (deadline - Instant::now()) / 2;
+        loop {
+            let permit = self.time.maintenance.clone().try_acquire_owned()?;
+            let mut lease =
+                MaintenanceLease::new(permit, deadline.into_std(), self.time.freshness.clone());
+            match lease.begin(&self.database).await {
+                Ok(()) => return Ok(lease),
+                Err(error) if crate::database::retryable(&error) && Instant::now() < give_up => {
+                    drop(lease);
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     fn publish_clock(&self, tick: lifecycle_clock::CommittedTick) -> Result<()> {

@@ -460,3 +460,37 @@ async fn aborted_service_keeps_unknown_owner_and_temporal_readiness_quarantined(
 fn tick_wait() -> Duration {
     crate::security::CLOCK_CHECKPOINT_BEGIN_DEADLINE + Duration::from_millis(500)
 }
+
+#[tokio::test]
+#[ignore = "requires NOXIDE_TEST_POSTGRES disposable local server"]
+async fn postgres_startup_waits_for_a_briefly_held_clock_row() {
+    let (database, _) = postgres_fixture("startup_lock").await;
+    let app = build(database.clone(), HostKeys::generate().unwrap()).await;
+    let hold = async || {
+        let mut tx = database
+            .begin(std::time::Instant::now() + Duration::from_secs(10))
+            .await
+            .unwrap();
+        tx.fetch::<1>(
+            "SELECT CAST(singleton AS TEXT) FROM nx_clock WHERE singleton=1 FOR UPDATE",
+            &[],
+        )
+        .await
+        .unwrap();
+        tx
+    };
+    let mut held = hold().await;
+    let (started, ()) = tokio::join!(app.activate(), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        held.rollback().await.unwrap();
+    });
+    started.expect("startup waits for the row");
+
+    let mut held = hold().await;
+    let begun = Instant::now();
+    let error = app.activate().await.expect_err("the wait is bounded");
+    assert!(crate::database::retryable(&error), "{error:#}");
+    assert!(begun.elapsed() < Duration::from_secs(2));
+    held.rollback().await.unwrap();
+    app.activate().await.unwrap();
+}
